@@ -241,7 +241,9 @@ class WindowPagingEngine<Item, K : Comparable<K>, O : Comparable<O>>(
         direction: PagingDirection,
         isUserRetry: Boolean = false,
     ) {
-        val currentLoadState = loadStatesFlow.value.forDirection(direction)
+        val currentLoadStates = loadStatesFlow.value
+        if (currentLoadStates.jump is LoadState.Loading && !isUserRetry) return
+        val currentLoadState = currentLoadStates.forDirection(direction)
         if (currentLoadState is LoadState.Error && !isUserRetry) return
 
         gate.runDirectional(direction) {
@@ -376,7 +378,15 @@ class WindowPagingEngine<Item, K : Comparable<K>, O : Comparable<O>>(
                 loadStatesFlow.update { it.copy(jump = LoadState.Idle) }
                 syncBoundaryLoadStates(currentSnapshot.activeSegment)
                 diagnostics.onJumpResolved(targetKey, JumpResolutionTier.IN_ACTIVE_WINDOW, elapsedMs(jumpStartNanos))
-                _jumpEffects.emit(JumpEffect.ScrollToTarget(targetKey, jumpEpoch, animate, highlight))
+                _jumpEffects.emit(
+                    JumpEffect.ScrollToTarget(
+                        targetKey = targetKey,
+                        epoch = jumpEpoch,
+                        animate = animate,
+                        highlight = highlight,
+                        inActiveWindow = true,
+                    )
+                )
                 return
             }
 
@@ -394,7 +404,15 @@ class WindowPagingEngine<Item, K : Comparable<K>, O : Comparable<O>>(
                     loadStatesFlow.update { it.copy(jump = LoadState.Idle) }
                     awaitWindowContainsKey(targetKey, jumpEpoch)
                     diagnostics.onJumpResolved(targetKey, JumpResolutionTier.LOCAL_SSOT, elapsedMs(jumpStartNanos))
-                    _jumpEffects.emit(JumpEffect.ScrollToTarget(targetKey, jumpEpoch, animate, highlight))
+                    _jumpEffects.emit(
+                        JumpEffect.ScrollToTarget(
+                            targetKey = targetKey,
+                            epoch = jumpEpoch,
+                            animate = animate,
+                            highlight = highlight,
+                            inActiveWindow = false,
+                        )
+                    )
                     return
                 }
             }
@@ -434,7 +452,15 @@ class WindowPagingEngine<Item, K : Comparable<K>, O : Comparable<O>>(
 
             awaitWindowContainsKey(targetKey, jumpEpoch)
             diagnostics.onJumpResolved(targetKey, JumpResolutionTier.REMOTE_FETCH, elapsedMs(jumpStartNanos))
-            _jumpEffects.emit(JumpEffect.ScrollToTarget(targetKey, jumpEpoch, animate, highlight))
+            _jumpEffects.emit(
+                JumpEffect.ScrollToTarget(
+                    targetKey = targetKey,
+                    epoch = jumpEpoch,
+                    animate = animate,
+                    highlight = highlight,
+                    inActiveWindow = false,
+                )
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {

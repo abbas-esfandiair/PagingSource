@@ -14,6 +14,7 @@ sealed interface JumpEffect<K : Comparable<K>> {
         override val epoch: Long,
         val animate: Boolean,
         val highlight: Boolean,
+        val inActiveWindow: Boolean = false,
     ) : JumpEffect<K>
 
     /** Jumping failed (e.g. target not found on server or network error). */

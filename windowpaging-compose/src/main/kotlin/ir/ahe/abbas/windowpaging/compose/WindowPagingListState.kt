@@ -8,17 +8,23 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import ir.ahe.abbas.windowpaging.core.engine.WindowPagingEngine
+import ir.ahe.abbas.windowpaging.core.model.AnchorMode
 import ir.ahe.abbas.windowpaging.core.model.DisplayOrder
 import ir.ahe.abbas.windowpaging.core.model.JumpEffect
+import ir.ahe.abbas.windowpaging.core.model.LoadState
 import ir.ahe.abbas.windowpaging.core.model.PagingDirection
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Coordinates Jetpack Compose [LazyListState] with [WindowPagingEngine]:
@@ -100,26 +106,38 @@ fun <Item, K : Comparable<K>, O : Comparable<O>> rememberWindowPagingListState(
         )
     }
 
+    val currentKeyExtractor by rememberUpdatedState(keyExtractor)
+    val currentLazyIndexOfKey by rememberUpdatedState(lazyIndexOfKey)
+
     var latestItems by remember(engine) { mutableStateOf<List<Item>>(emptyList()) }
     var latestIsAtLiveTail by remember(engine) { mutableStateOf(false) }
+    var isSettlingJump by remember(engine) { mutableStateOf(false) }
+    var lastObservedEpoch by remember(engine) { mutableStateOf(0L) }
 
     LaunchedEffect(engine) {
         engine.snapshot.collect { snap ->
             val previousItems = latestItems
             val newItems = snap.items
 
+            if (snap.loadStates.jump is LoadState.Loading ||
+                (snap.epoch > lastObservedEpoch && snap.windowState.anchorMode == AnchorMode.AROUND)
+            ) {
+                isSettlingJump = true
+            }
+            lastObservedEpoch = snap.epoch
+
             // Live-tail pinning: if user was looking right at the live edge (index 0) in reverse chat
             // and new items prepended at index 0, snap cleanly back to index 0 without pushing the tail down.
             if (previousItems.isNotEmpty() && newItems.isNotEmpty()) {
-                val prevFirstKey = keyExtractor(previousItems.first())
-                val newFirstKey = keyExtractor(newItems.first())
+                val prevFirstKey = currentKeyExtractor(previousItems.first())
+                val newFirstKey = currentKeyExtractor(newItems.first())
                 if (prevFirstKey != newFirstKey) {
                     val wasAtIndexZero = lazyListState.firstVisibleItemIndex == 0 &&
                         lazyListState.firstVisibleItemScrollOffset == 0
                     if (snap.isAtLiveTail && config.displayOrder == DisplayOrder.DESCENDING && wasAtIndexZero) {
                         lazyListState.requestScrollToItem(0, 0)
                     } else if (!snap.isAtLiveTail && !reverseLayout && wasAtIndexZero) {
-                        val shiftedIndex = newItems.indexOfFirst { keyExtractor(it) == prevFirstKey }
+                        val shiftedIndex = newItems.indexOfFirst { currentKeyExtractor(it) == prevFirstKey }
                         if (shiftedIndex > 0) {
                             lazyListState.requestScrollToItem(shiftedIndex, 0)
                         }
@@ -130,8 +148,8 @@ fun <Item, K : Comparable<K>, O : Comparable<O>> rememberWindowPagingListState(
             latestItems = newItems
             latestIsAtLiveTail = snap.isAtLiveTail
             state.currentItems = newItems
-            state.currentKeyExtractor = keyExtractor
-            state.currentLazyIndexMapper = lazyIndexOfKey
+            state.currentKeyExtractor = currentKeyExtractor
+            state.currentLazyIndexMapper = currentLazyIndexOfKey
         }
     }
 
@@ -148,9 +166,12 @@ fun <Item, K : Comparable<K>, O : Comparable<O>> rememberWindowPagingListState(
             }
     }
 
-    // Bidirectional prefetch observation via snapshotFlow (zero Composition-phase reads)
+    // Bidirectional prefetch observation via snapshotFlow (zero Composition-phase reads).
+    // Suppressed while a jump-to-item navigation is settling so pre-jump scroll positions never
+    // trigger spurious fetches or shift indices mid-scroll.
     LaunchedEffect(engine, lazyListState, config.displayOrder, config.prefetchDistance) {
         snapshotFlow {
+            if (isSettlingJump) return@snapshotFlow null
             val items = latestItems
             if (items.isEmpty()) return@snapshotFlow null
             val layoutInfo = lazyListState.layoutInfo
@@ -158,7 +179,7 @@ fun <Item, K : Comparable<K>, O : Comparable<O>> rememberWindowPagingListState(
             if (visible.isEmpty()) return@snapshotFlow null
 
             val keySetToIndex = HashMap<Any, Int>(items.size)
-            items.forEachIndexed { idx, item -> keySetToIndex[keyExtractor(item)] = idx }
+            items.forEachIndexed { idx, item -> keySetToIndex[currentKeyExtractor(item)] = idx }
 
             var minItemIdx = Int.MAX_VALUE
             var maxItemIdx = Int.MIN_VALUE
@@ -196,35 +217,80 @@ fun <Item, K : Comparable<K>, O : Comparable<O>> rememberWindowPagingListState(
             }
     }
 
-    // Handle one-shot JumpEffect events: wait until target key is present, scroll cleanly, highlight
+    // Handle one-shot JumpEffect events: wait for target key + layout commit, lock onto target key, highlight
     LaunchedEffect(engine, lazyListState) {
         engine.jumpEffects.collect { effect ->
-            if (effect is JumpEffect.ScrollToTarget) {
-                // Ensure the latest snapshot containing targetKey has propagated into latestItems
-                val itemsNow = if (latestItems.any { keyExtractor(it) == effect.targetKey }) {
-                    latestItems
-                } else {
-                    snapshotFlow { latestItems }
-                        .first { list -> list.any { keyExtractor(it) == effect.targetKey } }
-                }
-                val targetLazyIndex = lazyIndexOfKey(effect.targetKey, itemsNow) ?: return@collect
-                val viewportHeight = lazyListState.layoutInfo.viewportSize.height
-                // Center target comfortably in the middle third of the viewport when height is known
-                val centerOffset = if (viewportHeight > 0) -(viewportHeight / 3) else 0
-
-                if (effect.animate) {
-                    lazyListState.animateScrollToItem(targetLazyIndex, centerOffset)
-                } else {
-                    lazyListState.requestScrollToItem(targetLazyIndex, centerOffset)
+            when (effect) {
+                is JumpEffect.JumpFailed -> {
+                    isSettlingJump = false
                 }
 
-                if (effect.highlight) {
-                    state.highlightedKey = effect.targetKey
-                    launch {
-                        delay(highlightDurationMillis)
-                        if (state.highlightedKey == effect.targetKey) {
-                            state.highlightedKey = null
+                is JumpEffect.ScrollToTarget -> {
+                    isSettlingJump = true
+                    try {
+                        val itemsNow = if (latestItems.any { currentKeyExtractor(it) == effect.targetKey }) {
+                            latestItems
+                        } else {
+                            snapshotFlow { latestItems }
+                                .first { list -> list.any { currentKeyExtractor(it) == effect.targetKey } }
                         }
+
+                        // Let LazyColumn commit the new item list into layoutInfo before scrolling
+                        val itemKeysNow = itemsNow.mapTo(HashSet(itemsNow.size), currentKeyExtractor)
+                        withFrameNanos {}
+                        withTimeoutOrNull(250L) {
+                            snapshotFlow {
+                                val layout = lazyListState.layoutInfo
+                                layout.totalItemsCount >= itemsNow.size &&
+                                    layout.visibleItemsInfo.any { it.key in itemKeysNow }
+                            }.first { it }
+                        }
+
+                        val targetLazyIndex = currentLazyIndexOfKey(effect.targetKey, latestItems)
+                            ?: return@collect
+
+                        if (effect.inActiveWindow && effect.animate) {
+                            lazyListState.animateScrollToItem(targetLazyIndex, 0)
+                        } else {
+                            val visibleCount = lazyListState.layoutInfo.visibleItemsInfo.size
+                            val lastIdx = (lazyListState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                            val nearEdge = targetLazyIndex <= 1 || targetLazyIndex >= lastIdx - 1
+                            val desiredIndex = if (!nearEdge && visibleCount > 2) {
+                                (targetLazyIndex - visibleCount / 2).coerceAtLeast(0)
+                            } else {
+                                targetLazyIndex
+                            }
+                            lazyListState.scrollToItem(desiredIndex, 0)
+                            withFrameNanos {}
+                            val isVisible = lazyListState.layoutInfo.visibleItemsInfo.any { it.key == effect.targetKey }
+                            if (!isVisible) {
+                                lazyListState.scrollToItem(targetLazyIndex, 0)
+                            }
+                        }
+
+                        // Verify target key did not shift during scroll (e.g. from live-tail arrival)
+                        withFrameNanos {}
+                        val verifiedIndex = currentLazyIndexOfKey(effect.targetKey, latestItems)
+                        if (verifiedIndex != null &&
+                            lazyListState.layoutInfo.visibleItemsInfo.none { it.key == effect.targetKey }
+                        ) {
+                            lazyListState.scrollToItem(verifiedIndex, 0)
+                            withFrameNanos {}
+                        }
+
+                        if (effect.highlight) {
+                            state.highlightedKey = effect.targetKey
+                            launch {
+                                delay(highlightDurationMillis)
+                                if (state.highlightedKey == effect.targetKey) {
+                                    state.highlightedKey = null
+                                }
+                            }
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } finally {
+                        isSettlingJump = false
                     }
                 }
             }

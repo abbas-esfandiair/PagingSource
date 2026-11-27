@@ -431,4 +431,36 @@ class WindowPagingEngineTest {
         assertEquals(971L, store.getSegments().single().minCursor.order)
         assertEquals(1050L, store.getSegments().single().maxCursor.order)
     }
+
+    @Test
+    fun `jumpTo boundary item 1 emits cross-window effect and keeps boundary anchored`() = runTest {
+        val (engine, _, _) = createEngine(
+            config = WindowConfig(
+                initialSize = 30,
+                stepSize = 30,
+                maxWindow = 120,
+                prefetchDistance = 8,
+                jumpHalfWindow = 25,
+                displayOrder = DisplayOrder.DESCENDING,
+                defaultAnchorMode = AnchorMode.TAIL,
+            )
+        )
+        engine.start()
+        settle()
+
+        val effectDeferred = async(start = CoroutineStart.UNDISPATCHED) { engine.jumpEffects.first() }
+        engine.jumpTo("msg-1")
+        settle()
+
+        val effect = effectDeferred.await() as JumpEffect.ScrollToTarget
+        assertEquals("msg-1", effect.targetKey)
+        assertFalse(effect.inActiveWindow)
+
+        val snap = engine.snapshot.value
+        assertEquals(26, snap.items.size) // [#26 .. #1]
+        assertEquals("msg-26", snap.items.first().id)
+        assertEquals("msg-1", snap.items.last().id)
+        assertFalse(snap.hasMorePrevious)
+        assertTrue(snap.hasMoreNext)
+    }
 }
