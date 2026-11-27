@@ -1,3 +1,17 @@
 <resources>
-    <string name="app_name">PagingSource</string>
+    <string name="app_name">WindowPaging Demo</string>
+    <string name="chat_title">Offline-First Chat</string>
+    <string name="jump_placeholder">Jump to message # (1..10000)</string>
+    <string name="composer_placeholder">Type a message…</string>
+    <string name="jumping_to_message">Jumping to message…</string>
+    <string name="beginning_of_history">Beginning of conversation</string>
+    <string name="retry">Retry</string>
+    <string name="dismiss">Dismiss</string>
+    <string name="cd_simulate_incoming">Simulate live incoming message</string>
+    <string name="cd_toggle_offline">Toggle offline mode</string>
+    <string name="cd_toggle_inspector">Toggle engine inspector</string>
+    <string name="cd_clear_cache">Clear local cache and refresh</string>
+    <string name="cd_jump_to_latest">Jump to latest message</string>
+    <string name="cd_jump_go">Jump to entered message number</string>
+    <string name="cd_send_message">Send message</string>
 </resources>

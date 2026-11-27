@@ -24,4 +24,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "PagingSource"
 include(":app")
- 
+include(":windowpaging-core")
+include(":windowpaging-compose")
+include(":windowpaging-testing")
