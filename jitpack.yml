@@ -1,0 +1,10 @@
+jdk:
+  - openjdk21
+
+before_install:
+  - ANDROID_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+  - SDK_MANAGER=$(command -v sdkmanager || echo "$ANDROID_ROOT/cmdline-tools/latest/bin/sdkmanager")
+  - if [ -x "$SDK_MANAGER" ]; then yes | "$SDK_MANAGER" --licenses || true; "$SDK_MANAGER" "platforms;android-37" || true; fi
+
+install:
+  - ./gradlew :windowpaging-core:test :windowpaging-compose:testDebugUnitTest :windowpaging-core:publishToMavenLocal :windowpaging-compose:publishToMavenLocal :windowpaging-testing:publishToMavenLocal -Pversion="${VERSION:-1.0.0}" --no-daemon
